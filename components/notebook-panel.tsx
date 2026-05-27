@@ -135,8 +135,12 @@ export function NotebookPanel({ course, lesson }: NotebookPanelProps) {
       if (data.preferences.contentStyle) {
         setContentStyle(data.preferences.contentStyle);
       }
-      setTerm("");
-      setDefinition("");
+      if (data.verification.status === "ok") {
+        setTerm("");
+        setDefinition("");
+      } else if (data.verification.suggestedDefinition) {
+        setDefinition(data.verification.suggestedDefinition);
+      }
       await loadNotebook(search);
     } finally {
       setSubmitting(false);
