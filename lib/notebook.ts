@@ -3,11 +3,14 @@ import path from "node:path";
 
 export type NotebookContentStyle = "short" | "long" | "simple" | "complex";
 export type NotebookEntrySource = "manual" | "assistant";
+export type NotebookColor = "brand" | "blue" | "violet" | "emerald" | "rose";
+export type NotebookWeight = "medium" | "semibold" | "bold";
+export type NotebookTermDecoration = "none" | "underline";
+export type NotebookFontFamily = "sans" | "serif" | "mono";
 
 export type NotebookVerification = {
-  status: "ok" | "needs-improvement";
+  status: "ok";
   feedback: string;
-  suggestedDefinition?: string;
 };
 
 export type NotebookEntry = {
@@ -18,6 +21,7 @@ export type NotebookEntry = {
   lessonId: string;
   lessonTitle: string;
   source: NotebookEntrySource;
+  pinned: boolean;
   createdAt: string;
   updatedAt: string;
   verification: NotebookVerification;
@@ -25,6 +29,14 @@ export type NotebookEntry = {
 
 export type NotebookPreferences = {
   contentStyle: NotebookContentStyle | null;
+  appearance: {
+    chapterHeaderColor: NotebookColor;
+    chapterHeaderWeight: NotebookWeight;
+    termColor: NotebookColor;
+    termDecoration: NotebookTermDecoration;
+    bodyColor: NotebookColor;
+    bodyFontFamily: NotebookFontFamily;
+  };
 };
 
 export type Notebook = {
@@ -41,6 +53,7 @@ type AddNotebookEntryInput = {
   term: string;
   definition: string;
   source: NotebookEntrySource;
+  verificationOverride?: NotebookVerification;
 };
 
 const NOTEBOOK_DIR = path.join(process.cwd(), "data", "notebooks");
@@ -53,15 +66,57 @@ function emptyNotebook(courseId: string): Notebook {
   return {
     courseId,
     entries: [],
-    preferences: { contentStyle: null },
+    preferences: {
+      contentStyle: null,
+      appearance: {
+        chapterHeaderColor: "blue",
+        chapterHeaderWeight: "bold",
+        termColor: "brand",
+        termDecoration: "underline",
+        bodyColor: "rose",
+        bodyFontFamily: "sans",
+      },
+    },
     updatedAt: new Date(0).toISOString(),
   };
 }
 
+function normalizeColor(value: unknown): NotebookColor | null {
+  return value === "brand" ||
+    value === "blue" ||
+    value === "violet" ||
+    value === "emerald" ||
+    value === "rose"
+    ? value
+    : null;
+}
+
+function normalizeWeight(value: unknown): NotebookWeight | null {
+  return value === "medium" || value === "semibold" || value === "bold"
+    ? value
+    : null;
+}
+
+function normalizeTermDecoration(value: unknown): NotebookTermDecoration | null {
+  return value === "none" || value === "underline" ? value : null;
+}
+
+function normalizeFontFamily(value: unknown): NotebookFontFamily | null {
+  return value === "sans" || value === "serif" || value === "mono"
+    ? value
+    : null;
+}
+
 function normalizeNotebook(courseId: string, parsed: Partial<Notebook>): Notebook {
+  const defaults = emptyNotebook(courseId);
   return {
     courseId,
-    entries: Array.isArray(parsed.entries) ? parsed.entries : [],
+    entries: Array.isArray(parsed.entries)
+      ? parsed.entries.map((entry) => ({
+          ...entry,
+          pinned: Boolean(entry.pinned),
+        }))
+      : [],
     preferences: {
       contentStyle:
         parsed.preferences?.contentStyle === "short" ||
@@ -70,6 +125,26 @@ function normalizeNotebook(courseId: string, parsed: Partial<Notebook>): Noteboo
         parsed.preferences?.contentStyle === "complex"
           ? parsed.preferences.contentStyle
           : null,
+      appearance: {
+        chapterHeaderColor:
+          normalizeColor(parsed.preferences?.appearance?.chapterHeaderColor) ??
+          defaults.preferences.appearance.chapterHeaderColor,
+        chapterHeaderWeight:
+          normalizeWeight(parsed.preferences?.appearance?.chapterHeaderWeight) ??
+          defaults.preferences.appearance.chapterHeaderWeight,
+        termColor:
+          normalizeColor(parsed.preferences?.appearance?.termColor) ??
+          defaults.preferences.appearance.termColor,
+        termDecoration:
+          normalizeTermDecoration(parsed.preferences?.appearance?.termDecoration) ??
+          defaults.preferences.appearance.termDecoration,
+        bodyColor:
+          normalizeColor(parsed.preferences?.appearance?.bodyColor) ??
+          defaults.preferences.appearance.bodyColor,
+        bodyFontFamily:
+          normalizeFontFamily(parsed.preferences?.appearance?.bodyFontFamily) ??
+          defaults.preferences.appearance.bodyFontFamily,
+      },
     },
     updatedAt: parsed.updatedAt ?? new Date(0).toISOString(),
   };
@@ -83,36 +158,10 @@ function sanitizeDefinition(raw: string): string {
   return raw.trim().replace(/\s+/g, " ");
 }
 
-function verifyEntry(term: string, definition: string): NotebookVerification {
-  const lowerDefinition = definition.toLowerCase();
-  const lowerTerm = term.toLowerCase();
-  const wordCount = definition.split(/\s+/).filter(Boolean).length;
-
-  const issues: string[] = [];
-  if (wordCount < 8) issues.push("Add a bit more detail.");
-  if (!lowerDefinition.includes(lowerTerm)) {
-    issues.push(`Mention "${term}" directly in the definition.`);
-  }
-  if (!/[.!?]$/.test(definition)) {
-    issues.push("Finish with punctuation for readability.");
-  }
-
-  if (issues.length === 0) {
-    return {
-      status: "ok",
-      feedback: "Looks accurate and clear. Nice note.",
-    };
-  }
-
-  const normalized = /[.!?]$/.test(definition) ? definition : `${definition}.`;
-  const suggestion = `${term} is ${normalized.replace(/^[A-Z]/, (c) =>
-    c.toLowerCase()
-  )}`;
-
+function verifyEntry(): NotebookVerification {
   return {
-    status: "needs-improvement",
-    feedback: issues.join(" "),
-    suggestedDefinition: suggestion,
+    status: "ok",
+    feedback: "Saved.",
   };
 }
 
@@ -165,7 +214,7 @@ export async function addNotebookEntry(
   const term = sanitizeTerm(input.term);
   const definition = sanitizeDefinition(input.definition);
   const now = new Date().toISOString();
-  const verification = verifyEntry(term, definition);
+  const verification = input.verificationOverride ?? verifyEntry();
 
   const existing = notebook.entries.find(
     (entry) =>
@@ -184,6 +233,7 @@ export async function addNotebookEntry(
       source: input.source,
       lessonTitle: input.lessonTitle,
       verification,
+      pinned: existing.pinned,
       updatedAt: now,
     };
     nextEntries = notebook.entries.map((current) =>
@@ -198,6 +248,7 @@ export async function addNotebookEntry(
       lessonId: input.lessonId,
       lessonTitle: input.lessonTitle,
       source: input.source,
+      pinned: false,
       verification,
       createdAt: now,
       updatedAt: now,
@@ -216,7 +267,10 @@ export async function addNotebookEntry(
 
 export async function updateNotebookPreferences(
   courseId: string,
-  preferences: Partial<NotebookPreferences>
+  preferences: {
+    contentStyle?: NotebookContentStyle | null;
+    appearance?: Partial<NotebookPreferences["appearance"]>;
+  }
 ): Promise<Notebook> {
   const notebook = await readNotebook(courseId);
   const next: Notebook = {
@@ -224,6 +278,10 @@ export async function updateNotebookPreferences(
     preferences: {
       ...notebook.preferences,
       ...preferences,
+      appearance: {
+        ...notebook.preferences.appearance,
+        ...preferences.appearance,
+      },
     },
     updatedAt: new Date().toISOString(),
   };
@@ -238,7 +296,10 @@ export function searchNotebookEntries(
   const trimmed = query.trim();
   if (!trimmed) {
     return [...notebook.entries]
-      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      .sort((a, b) => {
+        if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+        return b.updatedAt.localeCompare(a.updatedAt);
+      })
       .slice(0, limit);
   }
 
@@ -246,6 +307,7 @@ export function searchNotebookEntries(
     .map((entry) => ({ entry, score: scoreEntry(entry, trimmed) }))
     .filter((item) => item.score > 0)
     .sort((a, b) => {
+      if (a.entry.pinned !== b.entry.pinned) return a.entry.pinned ? -1 : 1;
       if (a.score !== b.score) return b.score - a.score;
       return b.entry.updatedAt.localeCompare(a.entry.updatedAt);
     })
@@ -267,4 +329,155 @@ export function notebookPreferenceInstruction(
     return "Learner prefers simple, beginner-friendly notebook wording.";
   }
   return "Learner prefers deeper, advanced notebook wording.";
+}
+
+type UpdateNotebookEntryInput = {
+  courseId: string;
+  entryId: string;
+  term?: string;
+  definition?: string;
+  lessonId?: string;
+  lessonTitle?: string;
+  verificationOverride?: NotebookVerification;
+};
+
+export async function updateNotebookEntry(
+  input: UpdateNotebookEntryInput
+): Promise<{ notebook: Notebook; entry: NotebookEntry | null }> {
+  const notebook = await readNotebook(input.courseId);
+  const existing = notebook.entries.find((entry) => entry.id === input.entryId);
+  if (!existing) return { notebook, entry: null };
+
+  const nextTerm = input.term ? sanitizeTerm(input.term) : existing.term;
+  const nextDefinition = input.definition
+    ? sanitizeDefinition(input.definition)
+    : existing.definition;
+  const nextVerification =
+    input.verificationOverride ?? verifyEntry();
+
+  const updated: NotebookEntry = {
+    ...existing,
+    term: nextTerm,
+    definition: nextDefinition,
+    lessonId: input.lessonId ?? existing.lessonId,
+    lessonTitle: input.lessonTitle ?? existing.lessonTitle,
+    verification: nextVerification,
+    updatedAt: new Date().toISOString(),
+  };
+
+  const nextNotebook: Notebook = {
+    ...notebook,
+    entries: notebook.entries.map((entry) =>
+      entry.id === input.entryId ? updated : entry
+    ),
+    updatedAt: new Date().toISOString(),
+  };
+
+  return { notebook: await writeNotebook(nextNotebook), entry: updated };
+}
+
+export async function deleteNotebookEntry(
+  courseId: string,
+  entryId: string
+): Promise<Notebook> {
+  const notebook = await readNotebook(courseId);
+  const nextNotebook: Notebook = {
+    ...notebook,
+    entries: notebook.entries.filter((entry) => entry.id !== entryId),
+    updatedAt: new Date().toISOString(),
+  };
+  return writeNotebook(nextNotebook);
+}
+
+export async function setNotebookEntryPinned(
+  courseId: string,
+  entryId: string,
+  pinned: boolean
+): Promise<{ notebook: Notebook; entry: NotebookEntry | null }> {
+  const notebook = await readNotebook(courseId);
+  const existing = notebook.entries.find((entry) => entry.id === entryId);
+  if (!existing) return { notebook, entry: null };
+  const updated: NotebookEntry = {
+    ...existing,
+    pinned,
+    updatedAt: new Date().toISOString(),
+  };
+  const nextNotebook: Notebook = {
+    ...notebook,
+    entries: notebook.entries.map((entry) =>
+      entry.id === entryId ? updated : entry
+    ),
+    updatedAt: new Date().toISOString(),
+  };
+  return { notebook: await writeNotebook(nextNotebook), entry: updated };
+}
+
+export type DuplicateNotebookTermGroup = {
+  term: string;
+  entries: NotebookEntry[];
+};
+
+export function duplicateNotebookTerms(notebook: Notebook): DuplicateNotebookTermGroup[] {
+  const groups = new Map<string, NotebookEntry[]>();
+  for (const entry of notebook.entries) {
+    const key = entry.term.toLowerCase().trim();
+    const current = groups.get(key) ?? [];
+    current.push(entry);
+    groups.set(key, current);
+  }
+  return [...groups.entries()]
+    .filter(([, entries]) => entries.length > 1)
+    .map(([, entries]) => ({
+      term: entries[0]?.term ?? "",
+      entries: [...entries].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
+    }));
+}
+
+export async function mergeNotebookEntries(
+  courseId: string,
+  primaryEntryId: string,
+  secondaryEntryIds: string[]
+): Promise<{ notebook: Notebook; mergedEntry: NotebookEntry | null }> {
+  const notebook = await readNotebook(courseId);
+  const primary = notebook.entries.find((entry) => entry.id === primaryEntryId);
+  if (!primary) return { notebook, mergedEntry: null };
+  const secondaries = notebook.entries.filter((entry) =>
+    secondaryEntryIds.includes(entry.id)
+  );
+  const mergedDefinitions = [primary.definition, ...secondaries.map((s) => s.definition)]
+    .filter(Boolean)
+    .join(" ");
+  const mergedText = mergedDefinitions
+    .split(/[.?!]\s+/)
+    .map((sentence) => sentence.trim())
+    .filter(Boolean)
+    .reduce<string[]>((acc, sentence) => {
+      if (!acc.some((existing) => existing.toLowerCase() === sentence.toLowerCase())) {
+        acc.push(sentence);
+      }
+      return acc;
+    }, [])
+    .join(". ");
+
+  const mergedDefinition = mergedText ? `${mergedText}.` : primary.definition;
+  const mergedVerification = verifyEntry();
+  const mergedEntry: NotebookEntry = {
+    ...primary,
+    definition: mergedDefinition,
+    pinned: primary.pinned || secondaries.some((entry) => entry.pinned),
+    verification: mergedVerification,
+    updatedAt: new Date().toISOString(),
+  };
+
+  const secondarySet = new Set(secondaryEntryIds);
+  const nextEntries = notebook.entries
+    .filter((entry) => !secondarySet.has(entry.id))
+    .map((entry) => (entry.id === primary.id ? mergedEntry : entry));
+
+  const nextNotebook: Notebook = {
+    ...notebook,
+    entries: nextEntries,
+    updatedAt: new Date().toISOString(),
+  };
+  return { notebook: await writeNotebook(nextNotebook), mergedEntry };
 }

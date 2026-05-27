@@ -35,7 +35,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { NotebookPanel } from "@/components/notebook-panel";
 import { cn } from "@/lib/utils";
-import type { Course, Lesson } from "@/lib/syllabus";
+import type { Course, CourseSummary, Lesson } from "@/lib/syllabus";
 
 type CompleteLessonOutput = {
   ok: boolean;
@@ -45,6 +45,47 @@ type CompleteLessonOutput = {
   reason?: string;
   error?: string;
 };
+
+type NotebookSaveOutput = {
+  ok?: boolean;
+  term?: string;
+  definition?: string;
+  lessonId?: string;
+  lessonTitle?: string;
+  courseId?: string;
+  reason?: string;
+};
+
+function notebookChapterKey(courseId: string, lessonId: string): string {
+  return `${courseId}::${lessonId}`;
+}
+
+function extractSavedNotebookChapterSaveCounts(
+  messages: UIMessage[],
+  fallbackCourseId: string,
+  fallbackLessonId: string
+): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const message of messages) {
+    if (message.role !== "assistant") continue;
+    for (const part of message.parts) {
+      const toolPart = part as ToolUIPart;
+      if (
+        toolPart.type !== "tool-save_to_notebook" ||
+        toolPart.state !== "output-available"
+      ) {
+        continue;
+      }
+      const output = toolPart.output as NotebookSaveOutput;
+      if (!output?.ok) continue;
+      const courseId = output.courseId ?? fallbackCourseId;
+      const lessonId = output.lessonId ?? fallbackLessonId;
+      const key = notebookChapterKey(courseId, lessonId);
+      counts[key] = (counts[key] ?? 0) + 1;
+    }
+  }
+  return counts;
+}
 
 function findCompletionPart(messages: UIMessage[]): {
   output: CompleteLessonOutput;
@@ -70,6 +111,7 @@ function findCompletionPart(messages: UIMessage[]): {
 }
 
 type LessonChatProps = {
+  availableCourses: CourseSummary[];
   course: Course;
   lesson: Lesson;
   isAlreadyCompleted: boolean;
@@ -78,6 +120,7 @@ type LessonChatProps = {
 };
 
 export function LessonChat({
+  availableCourses,
   course,
   lesson,
   isAlreadyCompleted,
@@ -86,6 +129,20 @@ export function LessonChat({
 }: LessonChatProps) {
   const [input, setInput] = useState("");
   const [nextLessonId, setNextLessonId] = useState<string | null>(null);
+  const [quickSaveNotice, setQuickSaveNotice] = useState<string | null>(null);
+  const [viewedNotebookChapterAt, setViewedNotebookChapterAt] = useState<
+    Record<string, string>
+  >(() => {
+    if (typeof window === "undefined") return {};
+    const raw = window.localStorage.getItem("notebook-viewed-chapter-at");
+    if (!raw) return {};
+    try {
+      return JSON.parse(raw) as Record<string, string>;
+    } catch {
+      window.localStorage.removeItem("notebook-viewed-chapter-at");
+      return {};
+    }
+  });
   const handledCompletionRef = useRef<string | null>(null);
 
   const transport = useMemo(
@@ -115,6 +172,41 @@ export function LessonChat({
     });
   }, [completion, lesson.id, onLessonCompleted]);
 
+  const savedNotebookChapterSaveCounts = useMemo(
+    () => extractSavedNotebookChapterSaveCounts(messages, course.id, lesson.id),
+    [course.id, lesson.id, messages]
+  );
+
+  const handleNotebookChapterViewed = useCallback(
+    (courseId: string, lessonId: string) => {
+      const key = notebookChapterKey(courseId, lessonId);
+      const seenCount = savedNotebookChapterSaveCounts[key] ?? 0;
+      setViewedNotebookChapterAt((prev) => {
+        const next = { ...prev, [key]: `${new Date().toISOString()}|${seenCount}` };
+        window.localStorage.setItem(
+          "notebook-viewed-chapter-at",
+          JSON.stringify(next)
+        );
+        return next;
+      });
+    },
+    [savedNotebookChapterSaveCounts]
+  );
+
+  const hasUnseenNotebookUpdates = useMemo(
+    () => {
+      for (const [key, saveCount] of Object.entries(savedNotebookChapterSaveCounts)) {
+        const viewedAt = viewedNotebookChapterAt[key];
+        if (!viewedAt) return true;
+        const parsedCount = Number.parseInt(viewedAt.split("|")[1] ?? "0", 10);
+        const viewedCount = Number.isNaN(parsedCount) ? 0 : parsedCount;
+        if (saveCount > viewedCount) return true;
+      }
+      return false;
+    },
+    [savedNotebookChapterSaveCounts, viewedNotebookChapterAt]
+  );
+
   const handleSubmit = useCallback(
     (msg: PromptInputMessage) => {
       const text = msg.text.trim();
@@ -138,6 +230,37 @@ export function LessonChat({
     []
   );
 
+  const handleQuickSaveExplanation = useCallback(
+    async (text: string) => {
+      const termInput = window.prompt(
+        "Save explanation to notebook as term:",
+        lesson.title
+      );
+      const term = termInput?.trim();
+      if (!term) return;
+      const compactText = text.trim().replace(/\s+/g, " ");
+      if (!compactText) return;
+      const definition =
+        compactText.length > 500 ? `${compactText.slice(0, 500)}...` : compactText;
+      const res = await fetch("/api/notebook", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          courseId: course.id,
+          lessonId: lesson.id,
+          term,
+          definition,
+          source: "assistant",
+          contentStyle: "simple",
+        }),
+      });
+      if (!res.ok) return;
+      setQuickSaveNotice(`Saved "${term}" to ${lesson.title}.`);
+      setTimeout(() => setQuickSaveNotice(null), 3500);
+    },
+    [course.id, lesson.id, lesson.title]
+  );
+
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col">
       <LessonHeader course={course} lesson={lesson} />
@@ -152,7 +275,11 @@ export function LessonChat({
             />
           ) : (
             messages.map((message) => (
-              <MessageView key={message.id} message={message} />
+              <MessageView
+                key={message.id}
+                message={message}
+                onQuickSaveExplanation={handleQuickSaveExplanation}
+              />
             ))
           )}
 
@@ -171,6 +298,11 @@ export function LessonChat({
           {error && (
             <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive">
               Something went wrong. {error.message}
+            </div>
+          )}
+          {quickSaveNotice && (
+            <div className="rounded-md border border-brand/35 bg-brand/10 px-3 py-2 text-xs text-brand">
+              {quickSaveNotice}
             </div>
           )}
         </ConversationContent>
@@ -208,11 +340,20 @@ export function LessonChat({
                   Press <kbd className="font-mono">Enter</kbd> to send,{" "}
                   <kbd className="font-mono">Shift+Enter</kbd> for newline
                 </p>
-                <PromptInputSubmit
-                  status={status}
-                  onStop={stop}
-                  disabled={!input.trim() && !isStreaming}
-                />
+                <div className="flex items-center gap-2">
+                  <PromptInputSubmit
+                    status={status}
+                    onStop={stop}
+                    disabled={!input.trim() && !isStreaming}
+                  />
+                  <NotebookPanel
+                    availableCourses={availableCourses}
+                    course={course}
+                    lesson={lesson}
+                    hasUnseenUpdates={hasUnseenNotebookUpdates}
+                    onChapterViewed={handleNotebookChapterViewed}
+                  />
+                </div>
               </div>
             </PromptInput>
           )}
@@ -226,12 +367,9 @@ function LessonHeader({ course, lesson }: { course: Course; lesson: Lesson }) {
   return (
     <header className="border-b border-border bg-background/60 px-6 py-5 backdrop-blur supports-[backdrop-filter]:bg-background/40">
       <div className="mx-auto flex w-full max-w-3xl flex-col gap-3">
-        <div className="flex items-start justify-between gap-3">
-          <div className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
-            <BookOpen className="size-3.5" />
-            <span className="uppercase tracking-wider">{course.title}</span>
-          </div>
-          <NotebookPanel course={course} lesson={lesson} />
+        <div className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
+          <BookOpen className="size-3.5" />
+          <span className="uppercase tracking-wider">{course.title}</span>
         </div>
         <h2 className="text-xl font-semibold tracking-tight">{lesson.title}</h2>
         <div className="flex flex-wrap gap-1.5">
@@ -250,7 +388,13 @@ function LessonHeader({ course, lesson }: { course: Course; lesson: Lesson }) {
   );
 }
 
-function MessageView({ message }: { message: UIMessage }) {
+function MessageView({
+  message,
+  onQuickSaveExplanation,
+}: {
+  message: UIMessage;
+  onQuickSaveExplanation: (text: string) => void;
+}) {
   return (
     <Message from={message.role}>
       <MessageContent
@@ -262,12 +406,23 @@ function MessageView({ message }: { message: UIMessage }) {
         {message.parts.map((part, i) => {
           if (part.type === "text") {
             return (
-              <MessageResponse
-                key={i}
-                className="leading-7 [&>p]:my-2 [&_pre]:rounded-lg"
-              >
-                {part.text}
-              </MessageResponse>
+              <div key={i} className="space-y-2">
+                <MessageResponse className="leading-7 [&>p]:my-2 [&_pre]:rounded-lg">
+                  {part.text}
+                </MessageResponse>
+                {message.role === "assistant" && (
+                  <div className="flex justify-end">
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      className="cursor-pointer"
+                      onClick={() => onQuickSaveExplanation(part.text)}
+                    >
+                      Save this explanation
+                    </Button>
+                  </div>
+                )}
+              </div>
             );
           }
           if (part.type === "tool-complete_lesson") {
@@ -288,22 +443,22 @@ function MessageView({ message }: { message: UIMessage }) {
           if (part.type === "tool-save_to_notebook") {
             const toolPart = part as ToolUIPart;
             if (toolPart.state === "output-available") {
-              const output = toolPart.output as {
-                ok?: boolean;
-                term?: string;
-                lessonTitle?: string;
-              };
+              const output = toolPart.output as NotebookSaveOutput;
               if (!output?.ok) return null;
               return (
                 <div
                   key={i}
                   className="rounded-md border border-border/70 bg-card px-3 py-2 text-xs text-muted-foreground"
                 >
-                  Saved{" "}
+                  Notebook updated:{" "}
                   <span className="font-medium text-foreground">
                     {output.term}
                   </span>{" "}
-                  to your notebook ({output.lessonTitle}).
+                  in{" "}
+                  <span className="font-medium text-foreground">
+                    {output.lessonTitle}
+                  </span>
+                  {output.reason ? ` because ${output.reason}` : "."}
                 </div>
               );
             }

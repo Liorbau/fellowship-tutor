@@ -11,6 +11,7 @@ import {
   addNotebookEntry,
   notebookPreferenceInstruction,
   readNotebook,
+  searchNotebookEntries,
   updateNotebookPreferences,
 } from "@/lib/notebook";
 import { buildSystemPrompt } from "@/lib/prompt";
@@ -26,6 +27,20 @@ type ChatRequestBody = {
   lessonId: string;
 };
 
+function latestUserText(messages: UIMessage[]): string {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i];
+    if (message.role !== "user") continue;
+    const text = message.parts
+      .filter((part): part is { type: "text"; text: string } => part.type === "text")
+      .map((part) => part.text)
+      .join(" ")
+      .trim();
+    if (text) return text;
+  }
+  return "";
+}
+
 export async function POST(req: Request): Promise<Response> {
   const body = (await req.json()) as ChatRequestBody;
   const { messages, courseId, lessonId } = body;
@@ -40,10 +55,28 @@ export async function POST(req: Request): Promise<Response> {
   const preferenceInstruction = notebookPreferenceInstruction(
     notebook.preferences.contentStyle
   );
+  const query = latestUserText(messages);
+  const retrievalEntries =
+    query.length >= 3 ? searchNotebookEntries(notebook, query, 4) : [];
+  const notebookRetrievalContext =
+    retrievalEntries.length > 0
+      ? `## Relevant notebook context\n${retrievalEntries
+          .map(
+            (entry, index) =>
+              `${index + 1}. [${entry.lessonTitle}] ${entry.term}: ${entry.definition}`
+          )
+          .join("\n")}`
+      : null;
   const systemTemplate = await buildSystemPrompt({ course, lesson });
-  const system = preferenceInstruction
-    ? `${systemTemplate}\n\n## Notebook preference context\n${preferenceInstruction}`
-    : systemTemplate;
+  const system = [
+    systemTemplate,
+    preferenceInstruction
+      ? `## Notebook preference context\n${preferenceInstruction}`
+      : null,
+    notebookRetrievalContext,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
 
   const result = streamText({
     model: openai("gpt-5.5"),
@@ -104,8 +137,13 @@ export async function POST(req: Request): Promise<Response> {
             .describe(
               "Optional preference inferred from the learner request for future notebook wording."
             ),
+          reason: z
+            .string()
+            .describe(
+              "One short learner-facing sentence explaining why this concept was saved now."
+            ),
         }),
-        execute: async ({ term, definition, lessonId, contentStyle }) => {
+        execute: async ({ term, definition, lessonId, contentStyle, reason }) => {
           const targetLesson = lessonId
             ? getLesson(course, lessonId)
             : lesson;
@@ -125,8 +163,11 @@ export async function POST(req: Request): Promise<Response> {
           return {
             ok: true as const,
             term: result.entry.term,
+            definition: result.entry.definition,
             lessonId: result.entry.lessonId,
             lessonTitle: result.entry.lessonTitle,
+            courseId: course.id,
+            reason,
             verification: result.entry.verification,
           };
         },

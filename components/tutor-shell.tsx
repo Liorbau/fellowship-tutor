@@ -106,6 +106,7 @@ function TutorShellInner({
       <main className="tutor-backdrop relative flex min-w-0 flex-1 flex-col">
         <LessonChat
           key={activeLesson.id}
+          availableCourses={availableCourses}
           course={course}
           lesson={activeLesson}
           isAlreadyCompleted={progress.completedLessonIds.includes(
