@@ -10,6 +10,7 @@ import {
   ArrowRight,
   BookOpen,
   CheckCircle2,
+  NotebookPen,
   Sparkles,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -32,6 +33,7 @@ import {
 import { Suggestion, Suggestions } from "@/components/ai-elements/suggestion";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { NotebookPanel } from "@/components/notebook-panel";
 import { cn } from "@/lib/utils";
 import type { Course, Lesson } from "@/lib/syllabus";
 
@@ -224,9 +226,12 @@ function LessonHeader({ course, lesson }: { course: Course; lesson: Lesson }) {
   return (
     <header className="border-b border-border bg-background/60 px-6 py-5 backdrop-blur supports-[backdrop-filter]:bg-background/40">
       <div className="mx-auto flex w-full max-w-3xl flex-col gap-3">
-        <div className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
-          <BookOpen className="size-3.5" />
-          <span className="uppercase tracking-wider">{course.title}</span>
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
+            <BookOpen className="size-3.5" />
+            <span className="uppercase tracking-wider">{course.title}</span>
+          </div>
+          <NotebookPanel course={course} lesson={lesson} />
         </div>
         <h2 className="text-xl font-semibold tracking-tight">{lesson.title}</h2>
         <div className="flex flex-wrap gap-1.5">
@@ -277,6 +282,38 @@ function MessageView({ message }: { message: UIMessage }) {
               >
                 <Sparkles className="size-4 animate-pulse text-brand" />
                 Checking the mastery outcomes…
+              </div>
+            );
+          }
+          if (part.type === "tool-save_to_notebook") {
+            const toolPart = part as ToolUIPart;
+            if (toolPart.state === "output-available") {
+              const output = toolPart.output as {
+                ok?: boolean;
+                term?: string;
+                lessonTitle?: string;
+              };
+              if (!output?.ok) return null;
+              return (
+                <div
+                  key={i}
+                  className="rounded-md border border-border/70 bg-card px-3 py-2 text-xs text-muted-foreground"
+                >
+                  Saved{" "}
+                  <span className="font-medium text-foreground">
+                    {output.term}
+                  </span>{" "}
+                  to your notebook ({output.lessonTitle}).
+                </div>
+              );
+            }
+            return (
+              <div
+                key={i}
+                className="flex items-center gap-2 text-sm text-muted-foreground"
+              >
+                <NotebookPen className="size-4 animate-pulse text-brand" />
+                Saving this to the notebook...
               </div>
             );
           }

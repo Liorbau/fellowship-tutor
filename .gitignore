@@ -44,3 +44,5 @@ next-env.d.ts
 # per-user runtime state — syllabus + prompt are content and stay committed
 data/progress/*.json
 !data/progress/.gitkeep
+data/notebooks/*.json
+!data/notebooks/.gitkeep
